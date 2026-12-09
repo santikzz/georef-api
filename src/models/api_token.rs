@@ -12,20 +12,32 @@ pub struct ApiToken {
     pub name: String,
     pub last_used_at: Option<Timestamp>,
     pub revoked_at: Option<Timestamp>,
+    /// none: the token does not expire.
+    pub expires_at: Option<Timestamp>,
+    /// none: the default limit. zero: no limit.
+    pub rate_limit_per_minute: Option<i32>,
     pub created_at: Timestamp,
 }
 
 impl ApiToken {
     /// stores a new token and returns it with its plaintext. the plaintext cannot be read again.
-    pub async fn create(name: &str) -> laravel::Result<(Self, String)> {
+    /// `days`: none for a token that does not expire. `rate_limit_per_minute`: none for the default, 0 for no limit.
+    pub async fn create(
+        name: &str,
+        days: Option<u32>,
+        rate_limit_per_minute: Option<u32>,
+    ) -> laravel::Result<(Self, String)> {
         let plaintext = format!("grf_{}", laravel::str::random(40));
         let hash = hash(&plaintext);
-        let now = laravel::now().timestamp();
+        let now = laravel::now();
+        let expires_at = days.map(|days| now.plus(i64::from(days).days()).timestamp());
+        let rate_limit = rate_limit_per_minute.map(|limit| i32::try_from(limit).unwrap_or(i32::MAX));
+        let now = now.timestamp();
 
         let token = db::query!(
-            "INSERT INTO api_tokens (name, token_hash, created_at, updated_at)
-             VALUES ({name}, {hash}, {now}, {now})
-             RETURNING id, name, last_used_at, revoked_at, created_at"
+            "INSERT INTO api_tokens (name, token_hash, expires_at, rate_limit_per_minute, created_at, updated_at)
+             VALUES ({name}, {hash}, {expires_at}, {rate_limit}, {now}, {now})
+             RETURNING id, name, last_used_at, revoked_at, expires_at, rate_limit_per_minute, created_at"
         )
         .insert_returning_as()
         .await?
@@ -35,19 +47,20 @@ impl ApiToken {
     }
 
     pub async fn all() -> laravel::Result<Vec<Self>> {
-        db::query!("SELECT id, name, last_used_at, revoked_at, created_at FROM api_tokens ORDER BY id")
+        db::query!("SELECT id, name, last_used_at, revoked_at, expires_at, rate_limit_per_minute, created_at FROM api_tokens ORDER BY id")
             .select_as()
             .await
     }
 
-    /// the token with this plaintext, unless it is unknown or revoked.
+    /// the token with this plaintext, unless it is unknown, revoked or expired.
     pub async fn find_active(plaintext: &str) -> laravel::Result<Option<Self>> {
         let hash = hash(plaintext);
+        let now = laravel::now().timestamp();
 
         db::query!(
-            "SELECT id, name, last_used_at, revoked_at, created_at
+            "SELECT id, name, last_used_at, revoked_at, expires_at, rate_limit_per_minute, created_at
              FROM api_tokens
-             WHERE token_hash = {hash} AND revoked_at IS NULL"
+             WHERE token_hash = {hash} AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > {now})"
         )
         .select_one_as()
         .await

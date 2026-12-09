@@ -69,14 +69,14 @@ const FIXTURE: &str = r#"INSERT INTO imports (dataset, version, loaded_rows, sta
 async fn seed() -> laravel::Result<String> {
     db::default_connection()?.query(FIXTURE).unprepared().await?;
 
-    let (_, token) = ApiToken::create("tests").await?;
+    let (_, token) = ApiToken::create("tests", None, None).await?;
 
     Ok(token)
 }
 
 #[laravel::test]
 async fn the_api_needs_a_token_that_is_not_revoked(app: Application) -> laravel::Result<()> {
-    let (token, plaintext) = ApiToken::create("a client").await?;
+    let (token, plaintext) = ApiToken::create("a client", None, None).await?;
 
     app.get("/up").await.assert_ok();
     app.get("/api/provincias")
@@ -98,7 +98,7 @@ async fn the_api_needs_a_token_that_is_not_revoked(app: Application) -> laravel:
 
 #[laravel::test]
 async fn the_use_of_a_token_is_written_once_per_hour(app: Application) -> laravel::Result<()> {
-    let (_, plaintext) = ApiToken::create("a client").await?;
+    let (_, plaintext) = ApiToken::create("a client", None, None).await?;
     let last_used_at = async || ApiToken::all().await.map(|tokens| tokens[0].last_used_at);
 
     app.freeze_time();
@@ -125,8 +125,8 @@ fn two_requests_per_minute() -> Application {
 
 #[laravel::test(app = two_requests_per_minute)]
 async fn each_token_has_its_own_rate_limit(app: Application) -> laravel::Result<()> {
-    let (_, first) = ApiToken::create("first").await?;
-    let (_, second) = ApiToken::create("second").await?;
+    let (_, first) = ApiToken::create("first", None, None).await?;
+    let (_, second) = ApiToken::create("second", None, None).await?;
 
     app.get("/api/estado").token(&first).await.assert_ok();
     app.get("/api/estado")
@@ -146,8 +146,64 @@ async fn each_token_has_its_own_rate_limit(app: Application) -> laravel::Result<
     Ok(())
 }
 
+#[laravel::test(app = two_requests_per_minute)]
+async fn a_token_can_have_its_own_limit_or_none(app: Application) -> laravel::Result<()> {
+    let (_, unlimited) = ApiToken::create("unlimited", None, Some(0)).await?;
+    let (_, three) = ApiToken::create("three", None, Some(3)).await?;
+
+    for _ in 0..5 {
+        app.get("/api/estado").token(&unlimited).await.assert_ok();
+    }
+
+    for _ in 0..3 {
+        app.get("/api/estado").token(&three).await.assert_ok();
+    }
+    app.get("/api/estado").token(&three).await.assert_too_many_requests();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_expired_token_is_refused(app: Application) -> laravel::Result<()> {
+    let (_, plaintext) = ApiToken::create("for a month", Some(30), None).await?;
+
+    app.get("/api/estado").token(&plaintext).await.assert_ok();
+
+    app.travel((31 * 24).hours());
+
+    app.get("/api/estado").token(&plaintext).await.assert_unauthorized();
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn tokens_are_managed_from_the_console(app: Application) -> laravel::Result<()> {
+    app.command("token:create forever --limit=0").await.assert_successful();
+    app.command("token:create trial --days=7 --limit=60")
+        .await
+        .assert_successful();
+    app.command("token:create bad --days=0").await.assert_failed();
+
+    let tokens = ApiToken::all().await?;
+    assert_eq!(tokens.len(), 2);
+    assert_eq!((tokens[0].expires_at, tokens[0].rate_limit_per_minute), (None, Some(0)));
+    assert!(tokens[1].expires_at.is_some());
+    assert_eq!(tokens[1].rate_limit_per_minute, Some(60));
+
+    let output = app.command("token:list").await;
+    output.assert_output_contains("never").assert_output_contains("none");
+
+    for token in tokens {
+        app.command(&format!("token:revoke {}", token.id))
+            .await
+            .assert_successful();
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_token_is_created_from_the_console(app: Application) -> laravel::Result<()> {
     app.command("token:create kit")
         .await
         .assert_successful()

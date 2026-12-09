@@ -17,11 +17,14 @@ This guide is for a developer or an AI agent that writes a client for this servi
 
 | Status | When | Body |
 |---|---|---|
-| 401 | no token, an unknown token or a revoked token | `{"message":"Unauthenticated."}` |
-| 429 | more than 600 requests in a minute for one token (the operator can change the limit) | `Retry-After` header |
+| 401 | no token, or an unknown, revoked or expired token | `{"message":"Unauthenticated."}` |
+| 429 | the token passed its requests per minute (600 by default; each token can have its own limit or none) | `Retry-After` header |
 | 400 | a bad parameter | `{"errores":[...]}`, see below |
 | 404 | `/geometria` of an unknown id, or an unknown path | `{"message":"Not Found"}` |
 | 5xx, timeout | the service is down | use the official API |
+
+A throttled response carries `X-RateLimit-Limit` and `X-RateLimit-Remaining`. A token without a limit has no such
+headers.
 
 Tokens are for server-side code only. The service allows no browser origin (CORS), so a browser cannot call it.
 Put the call behind a route of your own app.

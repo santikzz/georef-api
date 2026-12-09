@@ -1,12 +1,11 @@
 use laravel::Application;
 use laravel::auth::Authenticate;
 use laravel::foundation::ApplicationBuilder;
-use laravel::http::middleware::Throttle;
 use laravel::prelude::*;
 use serde_json::json;
 
-use crate::config::api::Api;
 use crate::http::guards::ApiTokens;
+use crate::http::middleware::throttle_tokens;
 use crate::http::params::InvalidParams;
 use crate::routes;
 
@@ -19,13 +18,10 @@ pub fn configure() -> ApplicationBuilder {
         .with_routing(|routing, _| {
             routing.api(routes::api::routes).health("/up");
         })
-        .with_middleware(|middleware, config| {
-            let limit = config.section::<Api>().rate_limit_per_minute.max(1);
-
-            // the throttle runs after the guard, so it counts each token and not each ip
+        .with_middleware(|middleware, _| {
             middleware.api(|api| {
                 api.append(Authenticate::via::<ApiTokens>());
-                api.append(Throttle::per_minute(limit));
+                api.append(throttle_tokens);
             });
         })
         .with_errors(|errors, _| {

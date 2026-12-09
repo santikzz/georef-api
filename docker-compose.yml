@@ -1,13 +1,22 @@
 # secrets come from the .env file next to this file:
-#   APP_KEY      print a new one: docker run --rm georef-api ./georef-api key:generate --show
+#   APP_KEY      print a new one: echo "base64:$(openssl rand -base64 32)"
+#                (or: docker run --rm georef-api ./georef-api key:generate --show)
 #   DB_PASSWORD  letters and digits only, it is part of a url
 # optional in .env:
 #   APP_URL      the url that the clients use (default http://localhost:8000)
-#   APP_BIND     the address and port on the host (default 127.0.0.1:8000)
+#   APP_BIND     the address and port on the host (default 127.0.0.1:8000). behind dokploy or another
+#                proxy, pick a port that no other app on the server uses
+#   CARGO_BUILD_JOBS  parallel compile jobs (default: one per cpu). 1 on a host with 2 GB of memory
 #   GEOREF_RATE_LIMIT_PER_MINUTE  requests that one api token can make in a minute (default 600)
 
 x-app: &app
   image: georef-api
+  # both services build the same image: the second build comes from the cache.
+  # a host with little memory (a small vps): CARGO_BUILD_JOBS=1 in .env
+  build:
+    context: .
+    args:
+      CARGO_BUILD_JOBS: ${CARGO_BUILD_JOBS:-default}
   restart: unless-stopped
   environment:
     APP_ENV: production
@@ -45,7 +54,6 @@ services:
 
   app:
     <<: *app
-    build: .
     command: ["sh", "-c", "./georef-api migrate --force && exec ./georef-api"]
     depends_on:
       db:

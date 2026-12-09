@@ -27,6 +27,8 @@ owner's Laravel apps copy. Read both before you change behavior that a client ca
    columns. Nothing from a request goes into SQL text.
 7. **Search text goes through `lower(unaccent(...))`**, the same as `name_norm`, in SQL.
 8. **Tokens:** the database holds only the SHA-256 hash. The plaintext shows one time, in `token:create`.
+   A token can expire (`expires_at`) and can have its own rate limit (`rate_limit_per_minute`: null is the
+   default, 0 is no limit). `src/http/middleware.rs` picks the limit. Tokens stay in the database: no JWT.
 9. **No overlap lock on the schedule and `CACHE_STORE=memory` are deliberate.** The import command refuses to start
    while another import runs (`imports.status = 'running'`), and the rate limit counters live in the one app
    process. A shared cache store would cost a write for each request.
@@ -40,7 +42,7 @@ owner's Laravel apps copy. Read both before you change behavior that a client ca
 | Address parsing and the position on a block | `src/models/address.rs` |
 | Reverse lookup | `src/models/location.rs` |
 | Download, retry, upsert, retire | `src/actions/import.rs` |
-| Token guard, rate limit | `src/http/guards.rs`, `src/app.rs` |
+| Token guard, rate limit | `src/http/guards.rs`, `src/http/middleware.rs`, `src/app.rs` |
 | Schedule | `src/console/mod.rs` |
 | Laravel client and its test | `clients/laravel/` |
 

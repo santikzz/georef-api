@@ -61,16 +61,58 @@ Rules that cost time when you do not know them:
 ## API tokens
 
 ```sh
-./georef-api token:create <name>   # prints the token. the database keeps only its sha-256 hash
-./georef-api token:list            # id, name, created, last used, revoked
+./georef-api token:create matchemos                  # no expiry, default limit (600 per minute)
+./georef-api token:create internal --limit=0         # no expiry, no limit
+./georef-api token:create trial --days=30 --limit=60 # expires in 30 days, 60 requests per minute
+./georef-api token:list                              # id, name, limit, expiry, created, last used, revoked
 ./georef-api token:revoke <id>
 ```
 
-- Every route under `/api` needs `Authorization: Bearer <token>`. Without a valid token the answer is 401.
-- Each token can make 600 requests per minute (`GEOREF_RATE_LIMIT_PER_MINUTE`). Past the limit the answer is 429
-  with `Retry-After`.
+In Docker: `docker compose exec app ./georef-api token:create <name> ...`.
+
+- Every route under `/api` needs `Authorization: Bearer <token>`. A missing, unknown, revoked or expired token gets
+  401.
+- The token shows one time. The database keeps only its SHA-256 hash, so a lost token cannot be read again: revoke
+  it and create a new one. To change the limit or the expiry of a token, do the same.
+- `--limit` is requests per minute for that token. Without it the token gets `GEOREF_RATE_LIMIT_PER_MINUTE` (600).
+  `--limit=0` means no limit. Past the limit the answer is 429 with `Retry-After`.
+- Why tokens in the database and not JWT: a revoke works at once, and there is no signing key to keep. The guard
+  costs one indexed lookup per request.
 - Give each client app its own token. Keep tokens on the server side: no browser origin can call the API (CORS).
 - `last_used_at` changes at most one time per hour for each token.
+
+## Deploy on Dokploy
+
+Use the **Docker Compose** type with this repository. Dokploy clones it, writes the variables of its Environment tab
+to `.env` next to `docker-compose.yml`, and runs `docker compose up -d --build` on the server.
+
+1. Create the service: Docker Compose, the repository and branch, compose path `./docker-compose.yml`.
+2. Switch on **Isolated Deployments** (Advanced). Other apps on the server can have a service named `db` too.
+3. Environment tab:
+
+   ```ini
+   APP_KEY=base64:...                    # echo "base64:$(openssl rand -base64 32)"
+   DB_PASSWORD=...                       # letters and digits
+   APP_URL=https://georef.example.com    # must be the domain below
+   APP_BIND=127.0.0.1:18000              # any port that no other app on the server uses
+   CARGO_BUILD_JOBS=2                    # on a server with 4 GB of memory or less. 1 for 2 GB
+   ```
+
+4. Point the DNS record of the domain to the server **before** the next step, or the certificate is not issued.
+5. Domains tab: service `app`, host `georef.example.com`, container port `8000`, HTTPS on, Let's Encrypt.
+6. Deploy. The first build takes a few minutes. A domain change needs a new deploy.
+7. Terminal of the `app` container (or `docker exec` on the server):
+   `./georef-api georef:import`, then `./georef-api token:create <client>`.
+8. Check: `curl -H "Authorization: Bearer grf_..." https://georef.example.com/api/estado`.
+
+Notes:
+
+- The `db-data` and `storage` volumes stay across deploys. Do not tick "delete volumes" when you delete the service.
+- The build runs on the server: the Rust compile needs about 1.8 GB of memory with 3 jobs. On a small server set
+  `CARGO_BUILD_JOBS=1`. The image is 145 MB; the server needs about 2 GB of disk for the database and 1.2 GB
+  free for an import.
+- The health check of `app` must pass, or Traefik does not route to it. It asks `/up` inside the container.
+- Traefik passes the original `Host` header, so the host check of `APP_URL` works behind it.
 
 ## Import
 
@@ -167,7 +209,9 @@ GET /api/ubicacion?lat=-34.5889&lon=-58.4106
 | `APP_URL` | `http://localhost:8000` | the url that clients call. Other hosts get 400 in production |
 | `DATABASE_URL` | local dev database | PostgreSQL with `postgis`, `pg_trgm`, `unaccent`. The first migration creates the extensions, so the user must be a superuser then |
 | `CACHE_STORE` | `memory` | the store of the rate limit counters. The service is one process, so memory is right |
-| `GEOREF_RATE_LIMIT_PER_MINUTE` | `600` | requests per token per minute |
+| `GEOREF_RATE_LIMIT_PER_MINUTE` | `600` | requests per minute for a token without its own `--limit`. 0: no limit |
+| `CARGO_BUILD_JOBS` | one per cpu | Docker build only: parallel compile jobs. Lower it on a small host |
+| `APP_BIND` | `127.0.0.1:8000` | Docker only: the host address of the app port |
 | `GEOREF_BULK_URL` | `https://infra.datos.gob.ar/georef` | the folder of the bulk files |
 | `SERVER_HOST`, `SERVER_PORT` | `127.0.0.1`, `8000` | the listen address |
 
