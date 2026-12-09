@@ -1,0 +1,29 @@
+# build and dependencies
+/target
+/node_modules
+
+# secrets and local settings
+.env
+.env.*
+!.env.example
+/.cargo/config.local.toml
+
+# runtime files (storage/app and storage/logs keep their own .gitignore)
+*.log
+
+# editors and personal ai tool rules (the shared rules are AGENTS.md, CLAUDE.md and .agents/)
+/.claude/settings.local.json
+/.clinerules/
+/.codex/
+/.cursor/
+/.github/copilot-instructions.md
+/.idea/
+/.nova/
+/.opencode/
+/.vscode/
+/.windsurf/
+/.zed/
+
+# os
+.DS_Store
+Thumbs.db

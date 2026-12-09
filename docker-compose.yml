@@ -1,0 +1,78 @@
+# secrets come from the .env file next to this file:
+#   APP_KEY      print a new one: docker run --rm georef-api ./georef-api key:generate --show
+#   DB_PASSWORD  letters and digits only, it is part of a url
+# optional in .env:
+#   APP_URL      the url that the clients use (default http://localhost:8000)
+#   APP_BIND     the address and port on the host (default 127.0.0.1:8000)
+#   GEOREF_RATE_LIMIT_PER_MINUTE  requests that one api token can make in a minute (default 600)
+
+x-app: &app
+  image: georef-api
+  restart: unless-stopped
+  environment:
+    APP_ENV: production
+    APP_DEBUG: "false"
+    APP_KEY: ${APP_KEY:?set APP_KEY in .env}
+    # in production the api answers only requests for this host, other hosts get a 400
+    APP_URL: ${APP_URL:-http://localhost:8000}
+    DB_CONNECTION: postgres
+    DATABASE_URL: postgres://georef:${DB_PASSWORD:?set DB_PASSWORD in .env}@db:5432/georef
+    # the rate limit counters stay in the memory of the one app process
+    CACHE_STORE: memory
+    QUEUE_CONNECTION: sync
+    GEOREF_RATE_LIMIT_PER_MINUTE: ${GEOREF_RATE_LIMIT_PER_MINUTE:-600}
+  volumes:
+    # the import downloads up to 2 GB of files here before it loads them
+    - storage:/app/storage
+
+services:
+  db:
+    image: postgis/postgis:17-3.5-alpine
+    restart: unless-stopped
+    environment:
+      # the user of this image is a superuser, the migration needs that to create the postgis extension
+      POSTGRES_USER: georef
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      POSTGRES_DB: georef
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      # -h makes the check use tcp. the first start runs a temporary server that listens on the socket only.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "georef", "-d", "georef"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  app:
+    <<: *app
+    build: .
+    command: ["sh", "-c", "./georef-api migrate --force && exec ./georef-api"]
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${APP_BIND:-127.0.0.1:8000}:8000"
+    # podman builds oci images, which drop the HEALTHCHECK of the Dockerfile, so the check is also here
+    healthcheck:
+      test: curl -fsS -o /dev/null http://127.0.0.1:8000/up || exit 1
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 30s
+
+  scheduler:
+    <<: *app
+    # starts one schedule:run process each minute
+    command: ["./georef-api", "schedule:work"]
+    # a healthy app has run the migrations
+    depends_on:
+      app:
+        condition: service_healthy
+    # the check of the image asks port 8000, which the scheduler does not open.
+    # podman shows a container without a check as "(reset)": that is not an error.
+    healthcheck:
+      disable: true
+
+volumes:
+  db-data:
+  storage:

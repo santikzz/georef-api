@@ -1,0 +1,9 @@
+.git
+.github
+.agents
+target
+node_modules
+storage
+.env
+.env.*
+.cargo/config.local.toml
