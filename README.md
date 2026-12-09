@@ -43,7 +43,8 @@ curl -H "Authorization: Bearer grf_..." "http://localhost:8000/api/provincias?no
 Compose reads only these keys from `.env`, so on a dev machine the same `.env` can also hold the dev settings.
 The app container does not read `.env`: its settings come from `docker-compose.yml`.
 
-The stack has three services: `db` (PostGIS), `app` (runs the migrations, then serves on port 8000) and `scheduler`
+The containers have fixed names: `georef-db`, `georef-api`, `georef-scheduler`. So one host runs one stack of
+this file. The stack has three services: `db` (PostGIS), `app` (runs the migrations, then serves on port 8000) and `scheduler`
 (runs the weekly import).
 
 Rules that cost time when you do not know them:
@@ -101,7 +102,7 @@ to `.env` next to `docker-compose.yml`, and runs `docker compose up -d --build` 
 4. Point the DNS record of the domain to the server **before** the next step, or the certificate is not issued.
 5. Domains tab: service `app`, host `georef.example.com`, container port `8000`, HTTPS on, Let's Encrypt.
 6. Deploy. The first build takes a few minutes. A domain change needs a new deploy.
-7. Terminal of the `app` container (or `docker exec` on the server):
+7. Terminal of the `georef-api` container (or `docker exec -it georef-api sh` on the server):
    `./georef-api georef:import`, then `./georef-api token:create <client>`.
 8. Check: `curl -H "Authorization: Bearer grf_..." https://georef.example.com/api/estado`.
 

@@ -34,8 +34,10 @@ x-app: &app
     # the import downloads up to 2 GB of files here before it loads them
     - storage:/app/storage
 
+# fixed container names: one stack of this file per host
 services:
   db:
+    container_name: georef-db
     image: postgis/postgis:17-3.5-alpine
     restart: unless-stopped
     environment:
@@ -53,6 +55,7 @@ services:
       retries: 20
 
   app:
+    container_name: georef-api
     <<: *app
     command: ["sh", "-c", "./georef-api migrate --force && exec ./georef-api"]
     depends_on:
@@ -69,6 +72,7 @@ services:
       start_period: 30s
 
   scheduler:
+    container_name: georef-scheduler
     <<: *app
     # starts one schedule:run process each minute
     command: ["./georef-api", "schedule:work"]
