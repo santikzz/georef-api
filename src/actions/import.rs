@@ -21,8 +21,8 @@ const FIRST_BACKOFF: Duration = Duration::from_secs(5);
 const BATCH_LINES: i64 = 1000;
 const BATCH_BYTES: usize = 8 * 1024 * 1024;
 
-const PROGRESS_BYTES: u64 = 100 * 1024 * 1024;
-const PROGRESS_ROWS: i64 = 100_000;
+// a progress line at every tenth of a download or a load
+const PROGRESS_STEPS: u64 = 10;
 
 #[derive(Debug, Clone, Copy)]
 enum Table {
@@ -73,6 +73,8 @@ pub enum Outcome {
 /// Import one dataset: download its file into `dir` and load it. An unchanged file is a no-op
 /// unless `force` is set. A failure is also written to the `imports` row of the run.
 pub async fn run(dataset: &Dataset, dir: &Path, force: bool) -> laravel::Result<Outcome> {
+    tracing::info!(dataset = dataset.name, "checking the remote file");
+
     let remote = remote_file(dataset).await?;
 
     if !force && last_etag(dataset, true).await?.as_deref() == Some(&remote.etag) {
@@ -232,6 +234,15 @@ async fn download_rest(dataset: &Dataset, remote: &RemoteFile, part: &Path) -> l
     let resumed = response.status() == 206;
     let mut size = if resumed { have } else { 0 };
 
+    tracing::info!(
+        dataset = dataset.name,
+        "the download starts at {} of {} MB",
+        size >> 20,
+        remote.size >> 20
+    );
+
+    let step = |bytes: u64| bytes * PROGRESS_STEPS / remote.size;
+
     let mut file = OpenOptions::new()
         .create(true)
         .write(true)
@@ -248,12 +259,13 @@ async fn download_rest(dataset: &Dataset, remote: &RemoteFile, part: &Path) -> l
         let before = size;
         size += chunk.len() as u64;
 
-        if size / PROGRESS_BYTES > before / PROGRESS_BYTES {
+        if step(size) > step(before) {
             tracing::info!(
                 dataset = dataset.name,
-                "downloaded {} of {} MB",
+                "downloaded {} of {} MB ({}%)",
                 size >> 20,
-                remote.size >> 20
+                remote.size >> 20,
+                size * 100 / remote.size
             );
         }
     }
@@ -292,6 +304,14 @@ async fn load(dataset: &Dataset, file: &Path, import_id: i64, force: bool) -> la
         )));
     }
 
+    tracing::info!(
+        dataset = dataset.name,
+        "loading {} records of version {}",
+        metadata.cantidad,
+        metadata.version
+    );
+
+    let step = |records: i64| records * PROGRESS_STEPS as i64 / metadata.cantidad.max(1);
     let mut batch = String::from("[");
     let (mut pending, mut read, mut rows) = (0, 0, 0);
 
@@ -315,12 +335,13 @@ async fn load(dataset: &Dataset, file: &Path, import_id: i64, force: bool) -> la
             batch.push(']');
             rows += upsert(dataset, &batch, import_id).await?;
 
-            if (read + pending) / PROGRESS_ROWS > read / PROGRESS_ROWS {
+            if step(read + pending) > step(read) {
                 tracing::info!(
                     dataset = dataset.name,
-                    "loaded {} of {} records",
+                    "loaded {} of {} records ({}%)",
                     read + pending,
-                    metadata.cantidad
+                    metadata.cantidad,
+                    (read + pending) * 100 / metadata.cantidad.max(1)
                 );
             }
 
