@@ -1,9 +1,9 @@
 use laravel::db;
 use serde_json::{Value, json};
 
-use super::entity::{Entity, FieldSets, Search, text};
+use super::entity::{Entity, FieldSets, Search, text, town};
 
-/// the field sets of the official `params.py`.
+/// the field sets of the official `params.py`, and `localidad`, which the live official api also gives.
 pub const FIELDS: FieldSets = FieldSets {
     basic: &[
         "altura.valor",
@@ -22,6 +22,8 @@ pub const FIELDS: FieldSets = FieldSets {
         "departamento.nombre",
         "localidad_censal.id",
         "localidad_censal.nombre",
+        "localidad.id",
+        "localidad.nombre",
         "altura.unidad",
         "piso",
         "calle.categoria",
@@ -107,9 +109,13 @@ impl Address {
     /// between two streets ("A entre B y C") is read as an address on A only.
     pub fn parse(address: &str) -> Option<Self> {
         let cleaned = address
-            .replace(['(', ')', '"', '|'], " ")
+            .replace(['"', '|'], " ")
             .replace(", ", " ")
-            .replace(" ,", " ");
+            .replace(" ,", " ")
+            .split_whitespace()
+            .map(without_parentheses)
+            .collect::<Vec<_>>()
+            .join(" ");
         let words: Vec<&str> = cleaned.trim_end_matches(',').split_whitespace().collect();
 
         let end = words
@@ -149,13 +155,13 @@ impl Address {
     }
 
     /// one page of the places of the address on the streets that `streets` allows, and the count of all the
-    /// places. the official api gives one place for each block that holds the number, and so does this.
+    /// places.
     pub async fn locate(&self, streets: &Search, limit: u64, offset: u64) -> laravel::Result<(Vec<Value>, u64)> {
         let main = street_ids(&self.streets[0], streets).await?;
         let (limit, offset) = (limit.cast_signed(), offset.cast_signed());
 
         let Some(crossing) = self.streets.get(1) else {
-            return self.on_blocks(&main, limit, offset).await;
+            return self.on_blocks(&main, streets.exact, limit, offset).await;
         };
 
         let crossing = street_ids(crossing, streets).await?;
@@ -163,43 +169,76 @@ impl Address {
         self.on_corners(&main, &crossing, limit, offset).await
     }
 
-    /// the number goes on the block whose range of numbers holds it, at its share of the range, as the official
-    /// `geometry.py` does. the center of the block is the place when the block has no usable range or line, and
-    /// when the address has no number. a street without a block for the number gives no place.
+    /// one place for each street, as the live official api gives. the number goes on the block whose range of
+    /// numbers holds it, at its share of the range, as the official `geometry.py` does. georef has blocks with a
+    /// range that is too wide (0 to 3999), so of the blocks that hold the number the one on the side of its
+    /// parity wins, then the one with the shortest range. a street without a block for the number has no place
+    /// (`ubicacion` is null), and with `exacto` it is left out. the streets keep the order of the name search,
+    /// and of the streets with one name, those with a place come first. the center of a block is the place when the
+    /// block has no usable range or line, and when the address has no number.
     // ponytail: the total is 0 when `inicio` is past the last place, add a count query if a client needs it
-    async fn on_blocks(&self, streets: &[String], limit: i64, offset: i64) -> laravel::Result<(Vec<Value>, u64)> {
+    async fn on_blocks(
+        &self,
+        streets: &[String],
+        exact: bool,
+        limit: i64,
+        offset: i64,
+    ) -> laravel::Result<(Vec<Value>, u64)> {
         let number = self.number;
 
         let rows = db::query!(
-            "WITH wanted AS (SELECT {number}::float8 AS number)
-             SELECT street.doc, ST_Y(place.point), ST_X(place.point), count(*) OVER ()
-             FROM wanted
-             CROSS JOIN jsonb_array_elements_text({streets}::jsonb) WITH ORDINALITY AS found(id, rank)
-             JOIN located_streets street ON street.id = found.id
-             JOIN blocks block ON block.street_id = street.id
+            "WITH wanted AS (SELECT {number}::float8 AS number, mod({number}::numeric, 2) AS parity)
+             SELECT chosen.doc, ST_Y(place.point), ST_X(place.point), chosen.total
+             FROM (
+                 SELECT street.doc, wanted.number, best.*, count(*) OVER () AS total,
+                        min(found.rank) OVER (PARTITION BY street.name_norm) AS name_rank, found.rank
+                 FROM wanted
+                 CROSS JOIN jsonb_array_elements_text({streets}::jsonb) WITH ORDINALITY AS found(id, rank)
+                 JOIN located_streets street ON street.id = found.id
+                 CROSS JOIN LATERAL (
+                     SELECT block.geom, side.range_start, side.range_end, COALESCE(held.on_right OR held.on_left, false) AS holds
+                     FROM blocks block
+                     CROSS JOIN LATERAL (
+                         SELECT wanted.number BETWEEN block.start_right AND block.end_right AS on_right,
+                                wanted.number BETWEEN block.start_left AND block.end_left AS on_left
+                     ) held
+                     CROSS JOIN LATERAL (
+                         SELECT held.on_right AND mod(block.start_right, 2) = wanted.parity
+                                    AND mod(block.end_right, 2) = wanted.parity AS on_right,
+                                held.on_left AND mod(block.start_left, 2) = wanted.parity
+                                    AND mod(block.end_left, 2) = wanted.parity AS on_left
+                     ) even
+                     CROSS JOIN LATERAL (
+                         SELECT COALESCE(even.on_right OR (held.on_right AND NOT even.on_left), false) AS is_right
+                     ) picked
+                     CROSS JOIN LATERAL (
+                         SELECT CASE WHEN picked.is_right THEN block.start_right ELSE block.start_left END AS range_start,
+                                CASE WHEN picked.is_right THEN block.end_right ELSE block.end_left END AS range_end
+                     ) side
+                     WHERE block.street_id = street.id
+                     ORDER BY (held.on_right OR held.on_left) DESC NULLS LAST,
+                              (even.on_right OR even.on_left) DESC NULLS LAST,
+                              side.range_end - side.range_start,
+                              block.id
+                     LIMIT 1
+                 ) best
+                 WHERE NOT {exact} OR wanted.number IS NULL OR best.holds
+                 ORDER BY name_rank, best.holds DESC, found.rank
+                 LIMIT {limit} OFFSET {offset}
+             ) chosen
+             CROSS JOIN LATERAL (SELECT ST_LineMerge(chosen.geom) AS line) shape
              CROSS JOIN LATERAL (
-                 SELECT ST_LineMerge(block.geom) AS line,
-                        wanted.number BETWEEN block.start_right AND block.end_right AS on_right
-             ) shape
-             CROSS JOIN LATERAL (
-                 SELECT CASE WHEN shape.on_right THEN block.start_right ELSE block.start_left END AS range_start,
-                        CASE WHEN shape.on_right THEN block.end_right ELSE block.end_left END AS range_end
-             ) side
-             CROSS JOIN LATERAL (
-                 SELECT CASE WHEN wanted.number IS NOT NULL
+                 SELECT CASE WHEN chosen.number IS NOT NULL AND NOT chosen.holds THEN NULL
+                             WHEN chosen.number IS NOT NULL
                                   AND GeometryType(shape.line) = 'LINESTRING'
-                                  AND side.range_start < side.range_end
+                                  AND chosen.range_start < chosen.range_end
                              THEN ST_LineInterpolatePoint(
                                  shape.line,
-                                 (wanted.number - side.range_start) / (side.range_end - side.range_start)
+                                 (chosen.number - chosen.range_start) / (chosen.range_end - chosen.range_start)
                              )
-                             ELSE ST_Centroid(block.geom) END AS point
+                             ELSE ST_Centroid(chosen.geom) END AS point
              ) place
-             WHERE wanted.number IS NULL
-                OR shape.on_right
-                OR wanted.number BETWEEN block.start_left AND block.end_left
-             ORDER BY found.rank, block.id
-             LIMIT {limit} OFFSET {offset}"
+             ORDER BY chosen.name_rank, chosen.holds DESC, chosen.rank"
         )
         .select_as::<(Value, Option<f64>, Option<f64>, i64)>()
         .await?;
@@ -278,7 +317,8 @@ impl Address {
             "calle_cruce_2": street_reference(None),
             "piso": self.floor,
             "nomenclatura": format!(
-                "{nomenclatura}, {}, {}",
+                "{nomenclatura}, {}, {}, {}",
+                town(street),
                 text(street, "/departamento/nombre"),
                 text(street, "/provincia/nombre"),
             ),
@@ -286,6 +326,7 @@ impl Address {
             "provincia": street["provincia"],
             "departamento": street["departamento"],
             "localidad_censal": street["localidad_censal"],
+            "localidad": street["localidad"],
             "fuente": street["fuente"],
         })
     }
@@ -329,10 +370,11 @@ fn split_number<'a>(words: &'a [&'a str]) -> (&'a [&'a str], Option<f64>, Option
 
         let before = bare(words[at - 1]);
         let labeled = at >= 2 && (NUMBER_LABELS.contains(&before.as_str()) || before == "al");
-        let in_name =
-            STREET_TYPES.contains(&before.as_str()) || words.get(at + 1).is_some_and(|word| lower(word) == "de");
+        let in_name = STREET_TYPES.contains(&before.as_str())
+            || (at == 1 && before == "c")
+            || words.get(at + 1).is_some_and(|word| lower(word) == "de");
 
-        // "calle 13", "ruta 3" and "9 de julio" are names
+        // "calle 13", "ruta 3", "9 de julio" and "c 63 - arenales" are names
         if glued_label.is_none() && !labeled && in_name {
             continue;
         }
@@ -352,6 +394,18 @@ fn split_number<'a>(words: &'a [&'a str]) -> (&'a [&'a str], Option<f64>, Option
     };
 
     (name, None, None, join(floor))
+}
+
+/// the word without its parentheses. "(13)" keeps them: it is a part of names such as "D ZERPA (13)", and a
+/// number in parentheses is never a door number.
+fn without_parentheses(word: &str) -> String {
+    let code = word.strip_prefix('(').and_then(|rest| rest.strip_suffix(')'));
+
+    if code.is_some_and(|code| !code.is_empty() && code.bytes().all(|byte| byte.is_ascii_digit())) {
+        return word.to_owned();
+    }
+
+    word.replace(['(', ')'], " ")
 }
 
 /// the number of a word such as "1234", "12,5" or "N°1234", with its label when the word has one.
@@ -464,6 +518,19 @@ mod tests {
         );
         assert_eq!(parts("San Martín s/n"), (street("San Martín"), None, None, None));
         assert_eq!(parts("Leandro N Alem"), (street("Leandro N Alem"), None, None, None));
+        // the names of the data that have a number of their own
+        assert_eq!(
+            parts("C 63 - ARENALES 1175"),
+            (street("C 63 - ARENALES"), Some(1175.0), None, None)
+        );
+        assert_eq!(
+            parts("D ZERPA (13) 175"),
+            (street("D ZERPA (13)"), Some(175.0), None, None)
+        );
+        assert_eq!(
+            parts("Juan C 500 (fondo)"),
+            (street("Juan C"), Some(500.0), None, Some("fondo".to_owned()))
+        );
     }
 
     #[test]

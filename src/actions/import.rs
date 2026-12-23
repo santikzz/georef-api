@@ -363,6 +363,7 @@ async fn load(dataset: &Dataset, file: &Path, import_id: i64, force: bool) -> la
     }
 
     let retired = retire(dataset, import_id).await?;
+    remember_words(dataset).await?;
 
     db::query!(
         "UPDATE imports
@@ -524,6 +525,29 @@ async fn retire(dataset: &Dataset, import_id: i64) -> laravel::Result<i64> {
     };
 
     Ok(retired as i64)
+}
+
+/// Add the words of the names to `search_terms`, where the name search finds the words near a wrong one.
+async fn remember_words(dataset: &Dataset) -> laravel::Result<()> {
+    let query = match dataset.table {
+        Table::Places => db::query!(
+            "INSERT INTO search_terms (word)
+             SELECT DISTINCT word FROM places, regexp_split_to_table(name_norm, '[^a-z0-9]+') AS word
+             WHERE kind = {dataset.name} AND length(word) >= 3
+             ON CONFLICT DO NOTHING"
+        ),
+        Table::Streets => db::query!(
+            "INSERT INTO search_terms (word)
+             SELECT DISTINCT word FROM streets, regexp_split_to_table(name_norm, '[^a-z0-9]+') AS word
+             WHERE length(word) >= 3
+             ON CONFLICT DO NOTHING"
+        ),
+        Table::Blocks | Table::Intersections => return Ok(()),
+    };
+
+    query.insert().await?;
+
+    Ok(())
 }
 
 async fn analyze(table: Table) -> laravel::Result<()> {

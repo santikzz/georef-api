@@ -48,7 +48,7 @@ Parameters (all optional):
 | Parameter | Meaning |
 |---|---|
 | `id` | one id or a list separated by commas. A query by id also finds retired rows |
-| `nombre` | text search. Case and accents do not matter. `exacto` makes it an exact match |
+| `nombre` | text search. Case, accents, word order and stop words (`de`, `la`) do not matter, and a short form is its word: `avenida` finds `AV`, `general` finds `GRL` and `GRAL`. `exacto` makes it an exact match |
 | `provincia`, `departamento`, `municipio`, `localidad_censal` | parent filter, an id or a name. Which ones a list accepts follows the official API |
 | `localidad`, `categoria` | `/calles` only. `categoria`: `CALLE`, `AV`, `PASAJE`, `RUTA`, `AUT`, `BV` |
 | `campos` | `basico`, `estandar` (default), `completo`, or field names separated by commas: `id,nombre,provincia.nombre` |
@@ -115,16 +115,22 @@ GET /api/direcciones?direccion=av santa fe 3253&localidad_censal=02098010
    "calle_cruce_1":{"id":null,"nombre":null,"categoria":null},
    "calle_cruce_2":{"id":null,"nombre":null,"categoria":null},
    "piso":null,
-   "nomenclatura":"AV SANTA FE 3253, Comuna 14, Ciudad Autónoma de Buenos Aires",
+   "nomenclatura":"AV SANTA FE 3253, Palermo, Comuna 14, Ciudad Autónoma de Buenos Aires",
    "ubicacion":{"lat":-34.588468991586204,"lon":-58.41094623337931},
-   "provincia":{...},"departamento":{...},"localidad_censal":{...}}],
+   "provincia":{...},"departamento":{...},"localidad_censal":{...},"localidad":{...}}],
  "cantidad":1,"total":1,"inicio":0,"parametros":{...}}
 ```
 
+- The list has one item for each street that matches the name, best name first, as the live official API gives.
 - The point comes from the block whose number range holds the number, interpolated along the block line.
-- When no block holds the number (75% of the streets in the country have no ranges), the list is **empty**. Fall
-  back to the street (`/calles` by id) or the locality centroid, and let the person move the pin.
-- A street name can match more than one street. Narrow the search with `localidad_censal` when you know it.
+- When no block of a street holds the number (75% of the streets in the country have no ranges), the item has
+  `"ubicacion":{"lat":null,"lon":null}`. **Check it before you use the point.** Fall back to the street (`/calles`
+  by id) or the locality centroid, and let the person move the pin. With `exacto=true` such a street is left out.
+- A street name can match more than one street, and georef can have one street in pieces with the same name and
+  different ids. Narrow the search with `localidad_censal` when you know it. Of the streets with one name, those
+  with a point come first.
+- A street name can hold a number of its own: `C 63 - ARENALES 1175` and `D ZERPA (13) 175` read the last number
+  as the door number.
 
 ### `/ubicacion`: point to places
 
@@ -196,8 +202,21 @@ do not send the same request to the official API, it gives the same error.
 
 ## Differences from the official API
 
-- `localidad` on streets, `localidad_censal` and `calle_cercana` on `/ubicacion`, the two extra endpoints.
-- Name search also finds names that contain the text, and similar names when nothing contains it.
+Compared with the live official API (v2.0) on 2026-12-23: `/calles` and `/direcciones` give the same fields and
+values for the same street, and a name search finds what the official one finds. What differs:
+
+- `localidad_censal` and `calle_cercana` on `/ubicacion`, the two extra endpoints. The official `/ubicacion` gives
+  `calle` with a door number and a `nomenclatura`; this service does not.
+- The official API names the local government `gobierno_local` where its first version said `municipio`. A record
+  here has both keys with the same value.
+- Name search also finds names that contain the text ("san mar" finds SAN MARTIN, the official API finds nothing).
+  Names with a wrong letter come only when nothing else matches; the official API adds them to every answer.
+- `/direcciones` puts a number on the block of its parity with the shortest range. Georef has blocks with a range
+  that is too wide (0 to 3999) and the official API can take one of those, 1 km or more from the door. In a test of
+  60 addresses the first item was the right block in 56 here and in 44 there.
+- `total` of `/direcciones` is the count of streets. The official API counts blocks.
+- The official API has lists that this service does not have: `aglomerados`, `fracciones-censales`,
+  `radios-censales`, the education lists.
 - `localidad_censal` and `departamento` of a street are the town that holds it. The official API files the streets of
   some cities under a neighbor town (Olavarría under Recalde), so there the same filter gives other streets. The first
   8 digits of a street id can be another town: do not read the town from the id.

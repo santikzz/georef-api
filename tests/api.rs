@@ -4,7 +4,8 @@ use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 
 /// a small Argentina: three provinces, the department, municipality and census locality of Río Cuarto, two
-/// streets that cross there, and two blocks of 100 numbers on a straight line.
+/// streets that cross there, two blocks of 100 numbers on a straight line, and one block far from them with a
+/// range that is too wide, as georef has.
 const FIXTURE: &str = r#"INSERT INTO imports (dataset, version, loaded_rows, status, finished_at)
            VALUES ('provincias', '13.0.0', 3, 'done', now()), ('calles', '12.0.0', 9, 'failed', now());
 
@@ -58,12 +59,17 @@ const FIXTURE: &str = r#"INSERT INTO imports (dataset, version, loaded_rows, sta
                 ST_GeomFromText('MULTILINESTRING((-64.35 -33.12, -64.34 -33.12))', 4326), 1),
                ('1409823000001000000002', '140982300000100', 1101, 1100, 1199, 1198,
                 ST_GeomFromText('MULTILINESTRING((-64.34 -33.12, -64.33 -33.12))', 4326), 1),
+               ('1409823000001000000003', '140982300000100', 1, 0, 3999, 0,
+                ST_GeomFromText('MULTILINESTRING((-64.32 -33.12, -64.31 -33.12))', 4326), 1),
                ('0628004000003000000001', '062800400000300', 0, 0, 0, 0,
                 ST_GeomFromText('MULTILINESTRING((-57.84 -38.27, -57.83 -38.27))', 4326), 1);
 
            INSERT INTO intersections (id, street_a_id, street_b_id, geom, import_id) VALUES
                ('140982300000200-140982300000100-01', '140982300000200', '140982300000100',
-                ST_GeomFromText('POINT(-64.34 -33.12)', 4326), 1);"#;
+                ST_GeomFromText('POINT(-64.34 -33.12)', 4326), 1);
+
+           INSERT INTO search_terms (word)
+           SELECT DISTINCT word FROM streets, regexp_split_to_table(name_norm, ' ') AS word;"#;
 
 /// loads the fixture and returns a token for the requests of the test.
 async fn seed() -> laravel::Result<String> {
@@ -239,6 +245,27 @@ async fn a_name_search_ignores_accents_and_small_typos(app: Application) -> lara
             }));
     }
 
+    // a synonym is its word, the words come in any order, and a stop word does not count
+    for (list, name, id) in [
+        ("calles", "avenida%20san%20martin", "140982300000100"),
+        ("calles", "martin%20san%20av", "140982300000100"),
+        ("calles", "avda%20de%20san%20mart", "140982300000100"),
+        ("provincias", "caba", "02"),
+        ("provincias", "capital%20federal", "02"),
+        ("provincias", "bs%20as", "06"),
+        ("provincias", "cba", "14"),
+    ] {
+        app.get(format!("/api/{list}?nombre={name}&campos=id"))
+            .token(&token)
+            .await
+            .assert_json_path(&format!("{list}.0.id"), id);
+    }
+
+    // one wrong letter in a word of four letters or more, when no name has the text
+    app.get("/api/calles?nombre=av%20san%20matin")
+        .token(&token)
+        .await
+        .assert_json_path("calles.0.id", "140982300000100");
     app.get("/api/provincias?nombre=cordba&exacto")
         .token(&token)
         .await
@@ -351,7 +378,7 @@ async fn streets_are_listed_inside_a_census_locality(app: Application) -> larave
                 "id": "140982300000100",
                 "nombre": "AV SAN MARTIN",
                 "categoria": "AV",
-                "nomenclatura": "AV SAN MARTIN, Río Cuarto, Córdoba",
+                "nomenclatura": "AV SAN MARTIN, Río Cuarto, Río Cuarto, Córdoba",
                 "altura": { "inicio": { "derecha": 1000 }, "fin": { "izquierda": 1199 } },
                 "localidad_censal": { "id": "14098230" },
             }],
@@ -370,7 +397,8 @@ async fn streets_are_listed_inside_a_census_locality(app: Application) -> larave
 async fn an_address_gets_its_place_on_the_block(app: Application) -> laravel::Result<()> {
     let token = seed().await?;
 
-    // 1049 is the middle of the right side of the first block (1000 to 1098)
+    // 1049 is an odd number: it goes on the odd side of the first block (1001 to 1099), 48 of its 98 numbers in.
+    // the block with the range 1 to 3999 holds it too, and the shorter range wins
     app.get("/api/direcciones?direccion=Av.%20San%20Mart%C3%ADn%201049%202%C2%B0%20B&provincia=cordoba")
         .token(&token)
         .await
@@ -381,20 +409,44 @@ async fn an_address_gets_its_place_on_the_block(app: Application) -> laravel::Re
                 "calle": { "id": "140982300000100", "nombre": "AV SAN MARTIN", "categoria": "AV" },
                 "calle_cruce_1": { "id": null, "nombre": null, "categoria": null },
                 "piso": "2° B",
-                "nomenclatura": "AV SAN MARTIN 1049, Río Cuarto, Córdoba",
+                "nomenclatura": "AV SAN MARTIN 1049, Río Cuarto, Río Cuarto, Córdoba",
                 "provincia": { "id": "14", "nombre": "Córdoba" },
                 "departamento": { "id": "14098" },
                 "localidad_censal": { "id": "14098230" },
+                "localidad": { "id": "14098230", "nombre": "Río Cuarto" },
             }],
             "cantidad": 1,
             "total": 1,
             "parametros": { "direccion": { "calles": ["Av San Martín"], "tipo": "simple" } },
         }))
         .assert_json_path_where("direcciones.0.ubicacion.lat", |lat: f64| (lat + 33.12).abs() < 1e-9)
-        .assert_json_path_where("direcciones.0.ubicacion.lon", |lon: f64| (lon + 64.345).abs() < 1e-9);
+        .assert_json_path_where("direcciones.0.ubicacion.lon", |lon: f64| {
+            (lon + 64.35 - 0.01 * 48.0 / 98.0).abs() < 1e-9
+        });
 
-    // no block holds the number: the official api gives no place
+    // only the block with the wide range holds 2001
+    app.get("/api/direcciones?direccion=av%20san%20martin%202001&campos=ubicacion&aplanar")
+        .token(&token)
+        .await
+        .assert_json_path("total", 1)
+        .assert_json_path_where("direcciones.0.ubicacion_lon", |lon: f64| {
+            (lon + 64.32 - 0.01 * 2000.0 / 3998.0).abs() < 1e-9
+        });
+
+    // no block holds the number: each street comes without a place, as in the official api
     app.get("/api/direcciones?direccion=San%20Martin%205000")
+        .token(&token)
+        .await
+        .assert_json(json!({
+            "direcciones": [
+                { "calle": { "id": "062800400000300" }, "ubicacion": { "lat": null, "lon": null } },
+                { "calle": { "id": "140982300000100" }, "ubicacion": { "lat": null, "lon": null } },
+            ],
+            "total": 2,
+        }));
+
+    // `exacto` leaves out a street without a block for the number
+    app.get("/api/direcciones?direccion=San%20Martin%205000&exacto")
         .token(&token)
         .await
         .assert_json_path("total", 0);
@@ -421,7 +473,7 @@ async fn a_corner_is_the_point_where_two_streets_cross(app: Application) -> lara
             "direcciones": [{
                 "calle": { "nombre": "AV SAN MARTIN" },
                 "calle_cruce_1": { "nombre": "BELGRANO" },
-                "nomenclatura": "AV SAN MARTIN (ESQUINA BELGRANO), Río Cuarto, Córdoba",
+                "nomenclatura": "AV SAN MARTIN (ESQUINA BELGRANO), Río Cuarto, Río Cuarto, Córdoba",
                 "ubicacion": { "lat": -33.12, "lon": -64.34 },
             }],
             "total": 1,
@@ -451,6 +503,7 @@ async fn a_point_gets_the_places_that_contain_it(app: Application) -> laravel::R
                 "provincia": { "id": "14", "nombre": "Córdoba", "fuente": "IGN" },
                 "departamento": { "id": "14098", "nombre": "Río Cuarto", "fuente": "IGN" },
                 "municipio": { "id": "140490", "nombre": "Río Cuarto", "fuente": "DPE" },
+                "gobierno_local": { "id": "140490", "nombre": "Río Cuarto", "fuente": "DPE" },
                 "localidad_censal": { "id": "14098230", "nombre": "Río Cuarto" },
                 "calle_cercana": { "id": "140982300000100", "nombre": "AV SAN MARTIN" },
             },
@@ -472,6 +525,7 @@ async fn a_point_gets_the_places_that_contain_it(app: Application) -> laravel::R
                 "provincia": { "id": "14", "nombre": "Córdoba" },
                 "departamento": { "id": "14098", "nombre": "Río Cuarto" },
                 "municipio": { "id": null, "nombre": null },
+                "gobierno_local": { "id": null, "nombre": null },
                 "localidad_censal": null,
                 "calle_cercana": null,
             }),
@@ -563,7 +617,7 @@ async fn a_geometry_is_a_geojson_feature(app: Application) -> laravel::Result<()
         .token(&token)
         .await
         .assert_json_path("geometry.type", "MultiLineString")
-        .assert_json_path("properties.nomenclatura", "BELGRANO, Río Cuarto, Córdoba");
+        .assert_json_path("properties.nomenclatura", "BELGRANO, Río Cuarto, Río Cuarto, Córdoba");
 
     app.get("/api/provincias/99/geometria")
         .token(&token)

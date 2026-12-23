@@ -25,6 +25,9 @@ owner's Laravel apps copy. Read both before you change behavior that a client ca
    import time; shape the answer in `src/http/shape.rs`. One field differs in the answer: georef files the streets of
    some cities under a neighbor town, so the import puts the town that holds the street in `census_locality_id` and
    `department_id`, and the view `located_streets` serves `doc` with those names. Read streets from the view.
+   The words for the name search are the generated column `words` of `places` and `streets`; the synonyms are in
+   the SQL function `search_fold` (migration `2026_12_23_000002`). A new synonym is a new migration that replaces
+   the function and runs `UPDATE streets SET name_norm = name_norm`, the same for `places`.
 6. **Bind every value.** `db::query!` turns `{name}` into a bound parameter. Allow-list field names and sort
    columns. Nothing from a request goes into SQL text.
 7. **Search text goes through `lower(unaccent(...))`**, the same as `name_norm`, in SQL.
@@ -78,5 +81,9 @@ the list to `src/models/entity.rs`.
 - Usage metrics per token: not built, the owner deferred them.
 - Hand-made places (barrios outside Buenos Aires city) and barrio outlines: not built. Georef has no such data.
 - No notice when an import fails: the exit code, the log and `GET /api/estado` show it.
-- Parity with the live official API is untested: it was down during the build.
-- The fallback of the Laravel client to the official API is tested with fakes only: the official API was down.
+- Parity with the live official API (v2.0, the `development` branch of `datosgobar/georef-ar-api`, not `master`)
+  was measured on 2026-12-23 for the lists and `/direcciones`. `API.md` lists what differs. Not built: the door
+  number of `/ubicacion`, the lists of v2 (`aglomerados`, census tracts, education).
+- The fallback of the Laravel client to the official API is tested with fakes only.
+- A name search with a wrong letter, when nothing else matches, reads all of `search_terms` for each word: about
+  0.25 s. Add a trigram index on `search_terms.word` if those searches get frequent.

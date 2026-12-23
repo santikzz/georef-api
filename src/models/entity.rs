@@ -168,6 +168,8 @@ impl Entity {
                     "departamento.nombre",
                     "municipio.id",
                     "municipio.nombre",
+                    "gobierno_local.id",
+                    "gobierno_local.nombre",
                     "categoria",
                     "funcion",
                 ],
@@ -183,6 +185,8 @@ impl Entity {
                     "departamento.nombre",
                     "municipio.id",
                     "municipio.nombre",
+                    "gobierno_local.id",
+                    "gobierno_local.nombre",
                     "localidad_censal.id",
                     "localidad_censal.nombre",
                     "categoria",
@@ -274,10 +278,11 @@ impl Entity {
         }
     }
 
-    /// the rows that match the search, and their count. a name finds the rows whose name contains it. when no
-    /// row does, it finds the rows with a similar name, so a small typo still gives results.
+    /// the rows that match the search, and their count. a name finds the rows whose name contains it or has all
+    /// its words. when no row does, it finds the rows with a similar name, so a small typo still gives results.
+    /// the official api adds the similar names to every answer: here an exact answer stays free of them.
     // ponytail: a similar-name search reads many rows when the text shares its start with common names
-    // ("calao" and "CALLE ..."): about 0.3 s on 333,800 streets. add a word index if typo searches get slow.
+    // ("calao" and "CALLE ..."): about 0.3 s on 333,800 streets. drop `similar` there if typo searches get slow.
     async fn found(self, search: &Search) -> laravel::Result<(Builder, u64)> {
         let rows = self.matching(search, false);
         let total = rows.count().await?;
@@ -308,8 +313,8 @@ impl Entity {
             .when_some(search.name.as_deref(), |rows, name| {
                 match (search.exact, similar_name) {
                     (true, _) => rows.filter(equal(name)),
-                    (false, false) => rows.filter(containing(name)),
-                    (false, true) => rows.filter(similar(name)),
+                    (false, false) => rows.filter(containing(name) | words(name)),
+                    (false, true) => rows.filter(similar(name) | near_words(name)),
                 }
             })
             .when_some(search.category.as_deref(), |rows, category| {
@@ -327,15 +332,17 @@ impl Entity {
             return doc;
         };
 
-        // the bulk files call `gobierno_local` what the official api calls `municipio`
-        if let Some(municipio) = fields.remove("gobierno_local") {
-            fields.insert("municipio".to_owned(), municipio);
+        // the first official api calls `municipio` what the bulk files and the live official api call
+        // `gobierno_local`: a record has both names
+        if let Some(local) = fields.get("gobierno_local").cloned() {
+            fields.insert("municipio".to_owned(), local);
         }
 
         if self == Self::Calles {
             let nomenclatura = format!(
-                "{}, {}, {}",
+                "{}, {}, {}, {}",
                 text(&doc, "/nombre"),
+                town(&doc),
                 text(&doc, "/departamento/nombre"),
                 text(&doc, "/provincia/nombre"),
             );
@@ -365,7 +372,7 @@ impl Parent {
         let parents = if exact {
             parents.filter(equal(name))
         } else {
-            parents.filter(containing(name) | similar(name))
+            parents.filter(containing(name) | words(name) | similar(name))
         };
 
         // only the best matches count: "buenos aires" must not select the city of that name too
@@ -378,6 +385,14 @@ impl Parent {
 /// the text at a JSON pointer, or an empty text.
 pub fn text<'a>(doc: &'a Value, pointer: &str) -> &'a str {
     doc.pointer(pointer).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// the town of a street in a `nomenclatura`: its locality, or its census locality when georef gives none.
+pub fn town(street: &Value) -> &str {
+    match text(street, "/localidad/nombre") {
+        "" => text(street, "/localidad_censal/nombre"),
+        locality => locality,
+    }
 }
 
 fn ordered(rows: Builder, search: &Search) -> Builder {
@@ -402,6 +417,17 @@ fn containing(name: &str) -> Raw {
     let part = format!("%{}%", escape_like(name));
 
     db::raw!("name_norm LIKE lower(unaccent({part}::text))")
+}
+
+/// the name has every word of the text in any order. a synonym counts as its word ("avenida" finds "AV"), stop
+/// words do not count, and the last word can be the start of a word. the subquery runs the function one time.
+fn words(name: &str) -> Raw {
+    db::raw!("words @@ (SELECT search_query(lower(unaccent({name}::text))))")
+}
+
+/// as `words`, and a word of the text can have wrong letters.
+fn near_words(name: &str) -> Raw {
+    db::raw!("words @@ (SELECT search_query_fuzzy(lower(unaccent({name}::text))))")
 }
 
 /// the text is similar to whole words of the row's name (pg_trgm, threshold 0.5): one wrong letter in a word of

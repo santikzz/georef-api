@@ -11,10 +11,17 @@ pub const FIELDS: FieldSets = FieldSets {
         "departamento.nombre",
         "municipio.id",
         "municipio.nombre",
+        "gobierno_local.id",
+        "gobierno_local.nombre",
         "localidad_censal",
         "calle_cercana",
     ],
-    complete: &["provincia.fuente", "departamento.fuente", "municipio.fuente"],
+    complete: &[
+        "provincia.fuente",
+        "departamento.fuente",
+        "municipio.fuente",
+        "gobierno_local.fuente",
+    ],
 };
 
 /// a street is near a point when one of its blocks is at this distance or less.
@@ -57,7 +64,9 @@ pub async fn at(lat: f64, lon: f64) -> laravel::Result<Value> {
             "fuente": department.and_then(|place| place.6.as_ref()),
         },
         "departamento": named(department),
+        // the first official api says `municipio`, the live one says `gobierno_local`
         "municipio": named(of_kind("gobiernos_locales")),
+        "gobierno_local": named(of_kind("gobiernos_locales")),
         "localidad_censal": of_kind("localidades_censales").map(|place| json!({ "id": place.1, "nombre": place.2 })),
         "calle_cercana": nearest_street(lat, lon).await?,
     }))

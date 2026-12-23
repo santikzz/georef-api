@@ -134,6 +134,8 @@ Notes:
 - Georef files the streets of some cities under a neighbor town (all of Olavarría under Recalde). The import of
   `calles` moves a street that does not touch its town to the town that holds it. It reads the towns from
   `localidades_censales`, so import that dataset first.
+- The import of a place dataset or of `calles` adds the words of the names to `search_terms`, for the search of
+  names with a wrong letter.
 - `--force` skips the unchanged check, the 90% guard and the check for a running import.
 - A process that dies in the middle leaves an import in state `running`. The next run within 6 hours then needs
   `--force`.
