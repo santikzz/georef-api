@@ -271,6 +271,68 @@ async fn the_command_refuses_to_run_beside_another_import(app: Application) -> l
     Ok(())
 }
 
+/// Two towns side by side, in two departments. Georef files every street under the west one.
+#[laravel::test]
+async fn a_street_goes_to_the_town_that_holds_it(_app: Application) -> laravel::Result<()> {
+    let dir = workdir("towns");
+    let town = |id: &str, name: &str, west: i32, east: i32| {
+        json!({
+            "id": id, "nombre": name, "provincia": { "id": "06" }, "departamento": { "id": id[..5], "nombre": name },
+            "geometria": { "type": "Polygon", "coordinates":
+                [[[west, -37], [east, -37], [east, -36], [west, -36], [west, -37]]] },
+        })
+    };
+    let street = |id: &str, from: f64, to: f64| {
+        json!({
+            "id": id, "nombre": id, "provincia": { "id": "06" }, "departamento": { "id": "06001", "nombre": "Oeste" },
+            "localidad_censal": { "id": "06001010", "nombre": "Oeste" },
+            "geometria": { "type": "MultiLineString", "coordinates": [[[from, -36.5], [to, -36.5]]] },
+        })
+    };
+    let towns = [town("06001010", "Oeste", -62, -61), town("06002010", "Este", -61, -60)];
+    let streets = [
+        street("in the west", -61.8, -61.7),
+        street("in the east", -60.8, -60.7),
+        street("in both, more in the east", -61.1, -60.2),
+        street("in no town", -59.5, -59.4),
+    ];
+    let file = |records: &[serde_json::Value]| {
+        let lines: Vec<String> = records.iter().map(ToString::to_string).collect();
+        format!(
+            "{{\"version\":\"13.0.0\",\"cantidad\":{}}}\n{}\n",
+            lines.len(),
+            lines.join("\n")
+        )
+    };
+    let _http = client::fake()
+        .with("georef/localidades_censales.ndjson", bulk_file("v1", &file(&towns)))
+        .with("georef/calles.ndjson", bulk_file("v1", &file(&streets)))
+        .prevent_stray_requests();
+
+    import::run(&dataset("localidades_censales"), &dir, false).await?;
+    import::run(&dataset("calles"), &dir, false).await?;
+
+    let located = db::query!(
+        "SELECT concat_ws(' | ', view.id, view.department_id, view.census_locality_id,
+                          view.doc->'departamento'->>'nombre', view.doc->'localidad_censal'->>'nombre',
+                          street.doc->'localidad_censal'->>'nombre')
+         FROM located_streets view JOIN streets street ON street.id = view.id ORDER BY view.id"
+    )
+    .select_as::<String>()
+    .await?;
+    assert_eq!(
+        located,
+        [
+            "in both, more in the east | 06001 | 06001010 | Oeste | Oeste | Oeste",
+            "in no town | 06001 | 06001010 | Oeste | Oeste | Oeste",
+            "in the east | 06002 | 06002010 | Este | Este | Oeste",
+            "in the west | 06001 | 06001010 | Oeste | Oeste | Oeste",
+        ]
+    );
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_failed_dataset_does_not_stop_the_next(app: Application) {
     let _http = client::fake().with("georef/*", 503);

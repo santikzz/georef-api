@@ -22,7 +22,9 @@ owner's Laravel apps copy. Read both before you change behavior that a client ca
 4. **Never delete a place or a street.** Georef changes ids between versions and clients store ids. The import sets
    `retired_at` on a row that a new version drops. Lists hide retired rows, a lookup by id returns them.
 5. **`doc` is the georef record as it came**, without its geometry. The API serves `doc`. Do not reshape it at
-   import time; shape the answer in `src/http/shape.rs`.
+   import time; shape the answer in `src/http/shape.rs`. One field differs in the answer: georef files the streets of
+   some cities under a neighbor town, so the import puts the town that holds the street in `census_locality_id` and
+   `department_id`, and the view `located_streets` serves `doc` with those names. Read streets from the view.
 6. **Bind every value.** `db::query!` turns `{name}` into a bound parameter. Allow-list field names and sort
    columns. Nothing from a request goes into SQL text.
 7. **Search text goes through `lower(unaccent(...))`**, the same as `name_norm`, in SQL.

@@ -198,6 +198,9 @@ do not send the same request to the official API, it gives the same error.
 
 - `localidad` on streets, `localidad_censal` and `calle_cercana` on `/ubicacion`, the two extra endpoints.
 - Name search also finds names that contain the text, and similar names when nothing contains it.
+- `localidad_censal` and `departamento` of a street are the town that holds it. The official API files the streets of
+  some cities under a neighbor town (Olavarría under Recalde), so there the same filter gives other streets. The first
+  8 digits of a street id can be another town: do not read the town from the id.
 - Only `formato=json`. No POST bulk variant, no `interseccion` parameter.
 - `aplanar=false` means false (the official API reads any value as true).
 - Text parameters have a limit of 200 characters.

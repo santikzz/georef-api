@@ -175,7 +175,7 @@ impl Address {
              SELECT street.doc, ST_Y(place.point), ST_X(place.point), count(*) OVER ()
              FROM wanted
              CROSS JOIN jsonb_array_elements_text({streets}::jsonb) WITH ORDINALITY AS found(id, rank)
-             JOIN streets street ON street.id = found.id
+             JOIN located_streets street ON street.id = found.id
              JOIN blocks block ON block.street_id = street.id
              CROSS JOIN LATERAL (
                  SELECT ST_LineMerge(block.geom) AS line,
@@ -243,8 +243,8 @@ impl Address {
              )
              SELECT street.doc, other.doc, ST_Y(corners.geom), ST_X(corners.geom), count(*) OVER ()
              FROM corners
-             JOIN streets street ON street.id = corners.main_id
-             JOIN streets other ON other.id = corners.crossing_id
+             JOIN located_streets street ON street.id = corners.main_id
+             JOIN located_streets other ON other.id = corners.crossing_id
              ORDER BY corners.rank, corners.id
              LIMIT {limit} OFFSET {offset}"
         )

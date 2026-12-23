@@ -417,16 +417,33 @@ async fn upsert(dataset: &Dataset, batch: &str, import_id: i64) -> laravel::Resu
                  outline = EXCLUDED.outline, doc = EXCLUDED.doc, import_id = EXCLUDED.import_id,
                  retired_at = NULL"
         ),
+        // georef files the streets of some cities under a neighbor town, all of olavarria under recalde for example.
+        // a street stays in its town when it touches it. if not, it goes to the town that holds its middle
         Table::Streets => db::query!(
             "INSERT INTO streets (
                  id, name, name_norm, category, province_id, department_id, census_locality_id, locality_id,
                  geom, doc, import_id, retired_at
              )
              SELECT doc->>'id', doc->>'nombre', lower(unaccent(doc->>'nombre')), doc->>'categoria',
-                    doc->'provincia'->>'id', doc->'departamento'->>'id', doc->'localidad_censal'->>'id',
-                    doc->'localidad'->>'id', ST_SetSRID(ST_GeomFromGeoJSON(doc->>'geometria'), 4326),
+                    doc->'provincia'->>'id', COALESCE(town.department_id, doc->'departamento'->>'id'),
+                    COALESCE(town.id, doc->'localidad_censal'->>'id'), doc->'localidad'->>'id', shape.geom,
                     doc - 'geometria', {import_id}, NULL
              FROM jsonb_array_elements({batch}::jsonb) AS record (doc)
+             CROSS JOIN LATERAL (
+                 SELECT ST_SetSRID(ST_GeomFromGeoJSON(doc->>'geometria'), 4326) AS geom
+             ) AS shape
+             LEFT JOIN LATERAL (
+                 SELECT place.id, place.department_id
+                 FROM places place
+                 WHERE place.kind = 'localidades_censales'
+                   AND place.retired_at IS NULL
+                   AND place.province_id = record.doc->'provincia'->>'id'
+                   AND ST_Intersects(place.geom, shape.geom)
+                 ORDER BY place.id = record.doc->'localidad_censal'->>'id' DESC,
+                          ST_Distance(place.geom, ST_PointOnSurface(shape.geom)),
+                          place.id
+                 LIMIT 1
+             ) AS town ON true
              ON CONFLICT (id) DO UPDATE SET
                  name = EXCLUDED.name, name_norm = EXCLUDED.name_norm, category = EXCLUDED.category,
                  province_id = EXCLUDED.province_id, department_id = EXCLUDED.department_id,

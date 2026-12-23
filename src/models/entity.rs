@@ -2,7 +2,7 @@ use laravel::db::{self, Builder, Condition, Raw, col};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-/// the lists of the georef api. six of them are kinds of the `places` table, `Calles` is the `streets` table.
+/// the lists of the georef api. six of them are kinds of the `places` table, `Calles` is the `located_streets` view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Entity {
@@ -247,7 +247,7 @@ impl Entity {
                 .await?
             }
             None => {
-                db::query!("SELECT doc, ST_AsGeoJSON(geom)::jsonb FROM streets WHERE id = {id}")
+                db::query!("SELECT doc, ST_AsGeoJSON(geom)::jsonb FROM located_streets WHERE id = {id}")
                     .select_one_as::<(Value, Option<Value>)>()
                     .await?
             }
@@ -295,7 +295,7 @@ impl Entity {
     fn matching(self, search: &Search, similar_name: bool) -> Builder {
         let rows = match self.kind() {
             Some(kind) => db::table("places").filter(col("kind").eq(kind)),
-            None => db::table("streets"),
+            None => db::table("located_streets"),
         };
 
         // a client can hold the id of a row that a later version of georef dropped
