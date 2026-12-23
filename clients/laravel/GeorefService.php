@@ -71,10 +71,22 @@ class GeorefService
         return $this->get('direcciones', ['direccion' => $direccion, ...$params]);
     }
 
-    /** The first match of an address, or null when nothing matches or no source answers. */
+    /**
+     * The first match of an address that has a place, or null when none has one or no source answers.
+     * Both sources also list the streets of that name that have no place for the number: `ubicacion` is null there.
+     */
     public function direccion(string $direccion, array $params = []): ?array
     {
-        return $this->direcciones($direccion, ['max' => 1, ...$params])['direcciones'][0] ?? null;
+        $matches = $this->direcciones($direccion, ['max' => 10, ...$params])['direcciones'] ?? [];
+
+        foreach ($matches as $match) {
+            // `aplanar` gives `ubicacion_lat` in place of `ubicacion.lat`
+            if (($match['ubicacion']['lat'] ?? $match['ubicacion_lat'] ?? null) !== null) {
+                return $match;
+            }
+        }
+
+        return null;
     }
 
     public function ubicacion(float $lat, float $lon): ?array

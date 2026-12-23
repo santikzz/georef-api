@@ -143,6 +143,30 @@ Notes:
 - Needs about 1.2 GB free in `storage/` during the run.
 - `GET /api/estado` shows the version and the time of the last import of each dataset.
 
+## Check after a deploy or an import
+
+Run these with a token. A wrong count means that the data or the search is broken, also when every request
+answers 200. The counts are of georef 13.0.0.
+
+```sh
+api() { curl -s -G -H "Authorization: Bearer $TOKEN" "$URL/api/$1" "${@:2}"; }
+
+api estado                                                        # every dataset: version and a recent `finalizado`
+api calles -d localidad_censal=06595070 -d max=1                  # total 393 (75 means the streets are not moved)
+api calles -d localidad_censal=06791050 -d max=1                  # total 864
+api calles -d localidad_censal=06791050 -d nombre=avenida         # total 23 (0 means the synonyms are missing)
+api calles -d localidad_censal=06595070 --data-urlencode "nombre=general paz"   # 3 streets, one is 56 GRL PAZ
+api direcciones -d localidad_censal=06791050 --data-urlencode "direccion=san martin 600"
+#   first item: SAN MARTIN, ubicacion -37.3269, -59.1380
+api direcciones -d localidad_censal=06595070 --data-urlencode "direccion=56 grl paz 2500"
+#   ubicacion -36.8924, -60.3257 (-36.9011 or -36.9057 means that a block with a wide range won)
+```
+
+Then clear the cache of each client app (`php artisan cache:clear`): the Laravel client keeps an answer for a day.
+
+When georef publishes a new version, compare a sample with the official API before you trust the counts above
+(`todo.md`, "A parity command").
+
 ## API
 
 Base path `/api`. The reference for parameters and shapes is the

@@ -102,11 +102,15 @@ class GeorefServiceTest extends TestCase
 
     public function test_an_address_gives_its_first_match(): void
     {
-        Http::fake([self::OWN.'/*' => Http::response(['direcciones' => [['ubicacion' => ['lat' => -34.58, 'lon' => -58.41]]]])]);
+        // the first street has no block for the number
+        Http::fake([self::OWN.'/*' => Http::response(['direcciones' => [
+            ['calle' => ['nombre' => 'SANTA FE'], 'ubicacion' => ['lat' => null, 'lon' => null]],
+            ['calle' => ['nombre' => 'AV SANTA FE'], 'ubicacion' => ['lat' => -34.58, 'lon' => -58.41]],
+        ]])]);
 
         $match = app(GeorefService::class)->direccion('av santa fe 3253', ['provincia' => '02']);
 
+        $this->assertSame('AV SANTA FE', $match['calle']['nombre']);
         $this->assertSame(-34.58, $match['ubicacion']['lat']);
-        Http::assertSent(fn (Request $request) => $request['max'] === '1' || $request['max'] === 1);
     }
 }

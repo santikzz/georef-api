@@ -224,6 +224,31 @@ values for the same street, and a name search finds what the official one finds.
 - `aplanar=false` means false (the official API reads any value as true).
 - Text parameters have a limit of 200 characters.
 
+## Gotchas of the data
+
+The service returns the data of georef. Some of it is wrong or incomplete at the source. A client that follows
+these rules works in every town.
+
+1. **Check `ubicacion` before you use it.** `/direcciones` lists every street that matches the name. A street
+   without a block for the number has `"ubicacion":{"lat":null,"lon":null}`. That is 3 of 4 streets in the country.
+2. **Take the item of the street that the person picked**, by `calle.id`, then by name. Do not take the first item
+   blindly: the first one can be another street with a similar name.
+3. **Of the items with the same name, take one that has a place.** Georef has one street in pieces with the same
+   name and different ids. The piece that the person picked can be the one without numbers.
+4. **Fall back in steps:** the point of the address, then a point on the street (`/calles/{id}/geometria`), then
+   the centroid of the town. Then let the person move the pin, and keep what they chose.
+5. **Never read the town of a street from its id.** The first 8 digits can be a neighbor town. Use the
+   `localidad_censal` of the record, and filter lists with the `localidad_censal` parameter.
+6. **Send the name of the street as the list gave it**, with its number code: `C 253 - SAN MARTIN 2500`. Do not
+   cut the code.
+7. **Send the town as a filter**, not in the text of `direccion`.
+8. **Leave out the unnamed streets in a picker**: 40% of the rows are `CALLE SN`, `CALLE S N` or `SIN NOMBRE`. Show
+   each name one time.
+9. **Let the person type a street that the list does not have.** New streets and small towns are missing.
+10. **The fallback is not the same data.** The official API files the streets of some towns under a neighbor (see
+    "Differences"). When this service is down, a list of streets for those towns comes back wrong or short.
+11. **Clear the cache of the client after a change of this service.** The Laravel client keeps an answer for a day.
+
 ## Laravel client
 
 `clients/laravel/GeorefService.php` is one class with no dependency beyond Laravel. Copy it into a project:

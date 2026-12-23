@@ -34,11 +34,23 @@ $georef = app(\App\Services\GeorefService::class);
 $georef->provincias(['nombre' => 'cordoba']);
 $georef->localidades(['provincia' => '02', 'max' => 100, 'campos' => 'basico']);
 $georef->calles(['localidad_censal' => '02098010', 'nombre' => 'santa fe']);
-$georef->direccion('av santa fe 3253', ['provincia' => '02']);   // first match or null
+$georef->direccion('av santa fe 3253', ['provincia' => '02']);   // first match with a place, or null
 $georef->ubicacion(-34.5889, -58.4106);
 $georef->geometria('departamentos', '06805');                   // own service only
 $georef->get('asentamientos', ['provincia' => '06']);           // any other path
 ```
+
+## Rules for the code that uses it
+
+Read "Gotchas of the data" in `../../API.md` before you write a street picker or a geocoder. The short form:
+
+- `direcciones()` gives one item for each street that matches. An item can have `ubicacion` null. `direccion()`
+  gives the first item that has a place.
+- For the address of a picked street, take the item with its `calle.id`, then one with the same name, and only
+  items that have a place. Do not take the first item of the list.
+- Fall back to `geometria('calles', $id)` for a point on the street, then to the centroid of the town.
+- The town of a street is its `localidad_censal`, never the first digits of its id.
+- After a deploy of the service that changes answers, run `php artisan cache:clear` in the app, or wait a day.
 
 ## Behavior
 

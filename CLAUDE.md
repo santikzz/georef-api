@@ -66,15 +66,34 @@ the list to `src/models/entity.rs`.
 - On Windows with Git Bash: a heredoc collapses backslashes, so write files with an editor tool, and `rm -rf` on a
   project folder can be denied.
 
+## What went wrong before (2026-12-23)
+
+The service was built while the official API was down, from its `master` source. Three things were wrong for two
+weeks and no test showed them, because every request answered 200:
+
+- The bulk file of streets has wrong town labels, and the import copied them. A count per town against the
+  geometry found it. **Do not trust a field of georef because the import read it well: check the data against
+  another signal** (geometry, counts, the live official API).
+- The live official API is the `development` branch (v2.0), not `master`. **Read the branch that runs, and probe
+  the live API**, before you copy a behavior. Limits: 40 requests per minute, 10,000 per day, a user agent is
+  required.
+- The name search was a substring match. The official one works on words with synonyms. **A change to search or
+  to `/direcciones` needs a comparison with the live API on a sample of real rows**, not only the fixture tests.
+
+`todo.md` lists what is still broken, missing or pending. Add to it when you find or defer something.
+
 ## Before you say a change is done
 
 1. `cargo fmt`
 2. `cargo clippy --all-targets -- -D warnings`
 3. `cargo test`
-4. For a change to an endpoint: call it on the real data with a token (`cargo run -- token:create dev`, then
+4. For a change to search, `/direcciones` or a response shape: ask the live official API the same question for
+   at least a few real rows and compare. For a change to the import: count rows per town before and after.
+   Then run the checks of "Check after a deploy or an import" in `README.md` on the dev database.
+5. For a change to an endpoint: call it on the real data with a token (`cargo run -- token:create dev`, then
    `curl -H "Authorization: Bearer ..." http://127.0.0.1:8000/api/...`), and revoke the token after.
-5. For a change to the import: `cargo run -- georef:import --only=provincias --force`.
-6. For a change to the client: run `clients/laravel/GeorefServiceTest.php` in a Laravel app (see its README).
+6. For a change to the import: `cargo run -- georef:import --only=provincias --force`.
+7. For a change to the client: run `clients/laravel/GeorefServiceTest.php` in a Laravel app (see its README).
 
 ## Known gaps
 
